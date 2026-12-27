@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Raya Bingo — Deposit & Admin Approval</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <style>
+    body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    .card-box { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+    .hidden { display: none; }
+    input { width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; }
+    button { padding: 10px 14px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; margin-right: 8px; }
+    .primary { background: #22c55e; color: #052e16; }
+    .danger { background: #ef4444; color: #fff; }
+    .secondary { background: #38bdf8; color: #082f49; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; background: #0f172a; padding: 10px; border-radius: 8px; margin-top: 8px; }
+    .msg { color: #fde047; margin-top: 8px; min-height: 20px; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <h2>Raya Bingo — Wallet & Admin</h2>
+      <button class="secondary hidden" id="logoutBtn">ውጣ (Sign out)</button>
+    </div>
+
+    <div class="card-box" id="authBox">
+      <h3>መግቢያ / መመዝገቢያ</h3>
+      <input type="email" id="emailInput" placeholder="ኢሜይል" />
+      <input type="password" id="passInput" placeholder="የይለፍ ቃል (ቢያንስ 6 ፊደል)" />
+      <button class="primary" id="loginBtn">ግባ (Sign in)</button>
+      <button class="secondary" id="registerBtn">ተመዝገብ (Register)</button>
+      <div class="msg" id="authMsg"></div>
+    </div>
+
+    <div class="card-box hidden" id="depositBox">
+      <h3>ገንዘብ ማስገባት (Deposit)</h3>
+      <div>ተጠቃሚ: <strong id="userEmail"></strong></div>
+      <div>ቀሪ ሂሳብ: <strong id="walletBalance">0</strong> ETB</div>
+      <input type="number" id="depAmount" placeholder="መጠን (ETB)" min="1" />
+      <input type="text" id="depTxRef" placeholder="Transaction ID / ደረሰኝ ቁጥር" />
+      <button class="primary" id="submitDepositBtn">ጥያቄ ላክ</button>
+      <div class="msg" id="depMsg"></div>
+    </div>
+
+    <div class="card-box hidden" id="adminPanel">
+      <h3>Admin Approval — የሚጠበቁ Depositዎች</h3>
+      <div id="pendingList"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+    import {
+      getAuth, onAuthStateChanged, signInWithEmailAndPassword,
+      createUserWithEmailAndPassword, signOut
+    } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+    import {
+      getDatabase, ref, set, get, update, onValue, runTransaction
+    } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBF0F__QmxQa8j0DIg2SHjJEuF53_GjRpc",
+      authDomain: "raya12.firebaseapp.com",
+      databaseURL: "https://raya12-default-rtdb.firebaseio.com",
+      projectId: "raya12",
+      storageBucket: "raya12.firebasestorage.app",
+      messagingSenderId: "158677617753",
+      appId: "1:158677617753:web:64412a565a2a0044d97548",
+      measurementId: "G-8LYK48LXE9"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+
+    const authBox = document.getElementById("authBox");
+    const depositBox = document.getElementById("depositBox");
+    const adminPanel = document.getElementById("adminPanel");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const userEmail = document.getElementById("userEmail");
+    const walletBalance = document.getElementById("walletBalance");
+    const pendingList = document.getElementById("pendingList");
+    const authMsg = document.getElementById("authMsg");
+    const depMsg = document.getElementById("depMsg");
+
+    loginBtn.onclick = async () => {
+      authMsg.textContent = "";
+      try {
+        await signInWithEmailAndPassword(auth, emailInput.value.trim(), passInput.value);
+      } catch (e) {
+        authMsg.textContent = e.message;
+      }
+    };
+
+    registerBtn.onclick = async () => {
+      authMsg.textContent = "";
+      try {
+        await createUserWithEmailAndPassword(auth, emailInput.value.trim(), passInput.value);
+      } catch (e) {
+        authMsg.textContent = e.message;
+      }
+    };
+
+    logoutBtn.onclick = () => signOut(auth);
+
+    onAuthStateChanged(auth, (user) => {
+      authBox.classList.toggle("hidden", !!user);
+      depositBox.classList.toggle("hidden", !user);
+      logoutBtn.classList.toggle("hidden", !user);
+      adminPanel.classList.add("hidden");
+
+      if (user) {
+        userEmail.textContent = user.email;
+        watchWallet(user.uid);
+        checkAdmin(user.uid);
+      }
+    });
+
+    function watchWallet(uid) {
+      onValue(ref(db, `wallets/${uid}/balance`), (snap) => {
+        walletBalance.textContent = snap.val() ?? 0;
+      });
+    }
+
+    async function checkAdmin(uid) {
+      const snap = await get(ref(db, `admins/${uid}`));
+      const isAdmin = snap.val() === true;
+      adminPanel.classList.toggle("hidden", !isAdmin);
+      if (isAdmin) watchPendingDeposits();
+    }
+
+    submitDepositBtn.onclick = async () => {
+      const user = auth.currentUser;
+      if (!user) return;
+      const amount = Number(depAmount.value);
+      const txRef = depTxRef.value.trim();
+      if (!amount || amount <= 0 || !txRef) {
+        depMsg.textContent = "መጠን እና Transaction ID ያስገቡ።";
+        return;
+      }
+
+      const safeTxRef = txRef.replace(/[.#$/\[\]]/g, "_");
+      const depRef = ref(db, `pending_deposits/${safeTxRef}`);
+      try {
+        await set(depRef, {
+          uid: user.uid,
+          email: user.email,
+          amount,
+          txRef,
+          status: "pending",
+          createdAt: Date.now()
+        });
+        depMsg.textContent = "ጥያቄው ተልኳል፤ የ Admin ማረጋገጫ ይጠበቃል።";
+        depAmount.value = "";
+        depTxRef.value = "";
+      } catch (e) {
+        if (e.code === "PERMISSION_DENIED") {
+          depMsg.textContent = "ይህ Transaction ID አስቀድሞ ተመዝግቧል ወይም መላክ አልተቻለም።";
+        } else {
+          depMsg.textContent = e.message;
+        }
+      }
+    };
+
+    function watchPendingDeposits() {
+      onValue(ref(db, "pending_deposits"), (snap) => {
+        pendingList.innerHTML = "";
+        const data = snap.val() || {};
+        const items = Object.values(data).filter((item) => item.status === "pending");
+        if (!items.length) {
+          pendingList.textContent = "የሚጠበቅ deposit የለም።";
+          return;
+        }
+        items.forEach((item) => {
+          const row = document.createElement("div");
+          row.className = "row";
+          row.innerHTML = `
+            <span><strong>${item.txRef}</strong> | ${item.email} | ${item.amount} ETB</span>
+            <div>
+              <button class="primary" data-approve="${item.txRef}">Approve</button>
+              <button class="danger" data-reject="${item.txRef}">Reject</button>
+            </div>
+          `;
+          row.querySelector("[data-approve]").onclick = () => approveDeposit(item);
+          row.querySelector("[data-reject]").onclick = () => rejectDeposit(item.txRef);
+          pendingList.appendChild(row);
+        });
+      });
+    }
+
+    async function approveDeposit(item) {
+      const safeTxRef = String(item.txRef).replace(/[.#$/\[\]]/g, "_");
+      const depRef = ref(db, `pending_deposits/${safeTxRef}`);
+      const snap = await get(depRef);
+      if (!snap.exists() || snap.val().status !== "pending") return;
+
+      await runTransaction(ref(db, `wallets/${item.uid}/balance`), (current) => (current || 0) + Number(item.amount));
+      await update(depRef, {
+        status: "approved",
+        approvedBy: auth.currentUser.uid,
+        approvedAt: Date.now()
+      });
+    }
+
+    async function rejectDeposit(txRef) {
+      const safeTxRef = String(txRef).replace(/[.#$/\[\]]/g, "_");
+      await update(ref(db, `pending_deposits/${safeTxRef}`), {
+        status: "rejected",
+        rejectedBy: auth.currentUser.uid,
+        rejectedAt: Date.now()
+      });
+    }
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
+```[cite: 3]
+
+### 2. `manifest.json`
+```json
+{
+  "name": "Raya Bingo — Wallet & Admin",
+  "short_name": "Raya Bingo",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
